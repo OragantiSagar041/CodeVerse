@@ -356,16 +356,19 @@ def catalog():
         worlds = c.scalars(select(db.worlds.c.data)).all()
         ms = [
             {
-                k: m[k]
-                for k in (
-                    "id",
-                    "world",
-                    "number",
-                    "title",
-                    "concept",
-                    "xp",
-                    "prerequisite",
-                )
+                **{
+                    k: m[k]
+                    for k in (
+                        "id",
+                        "world",
+                        "number",
+                        "title",
+                        "concept",
+                        "xp",
+                        "prerequisite",
+                    )
+                },
+                "tier": m.get("tier", "Beginner"),
             }
             for m in c.scalars(
                 select(db.missions.c.data)

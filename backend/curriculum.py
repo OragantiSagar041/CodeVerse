@@ -121,6 +121,7 @@ def add(
     hidden=None,
     mistake="",
     hints=None,
+    tier="Beginner",
 ):
     n = 1 + sum(m["world"] == lang for m in MISSIONS.values())
     mid = f"{lang}-{n}"
@@ -131,6 +132,7 @@ def add(
         number=n,
         title=title,
         concept=concept,
+        tier=tier,
         story=story,
         instructions=instructions,
         explanation=explanation,

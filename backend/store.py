@@ -178,7 +178,7 @@ def initialize():
     # Revision 1 is an idempotent bootstrap migration. Content revisions are immutable.
     meta.create_all(engine)
     with engine.begin() as c:
-        if c.scalar(select(schema.c.version).where(schema.c.version == 2)):
+        if c.scalar(select(schema.c.version).where(schema.c.version == 3)):
             return
         now = time.time()
         if not c.scalar(select(schema.c.version).where(schema.c.version == 1)):
@@ -216,7 +216,9 @@ def initialize():
                     mission=m["id"], version=1, data=m, created=now
                 )
             )
-        c.execute(insert(schema).values(version=2, applied=now))
+        if not c.scalar(select(schema.c.version).where(schema.c.version == 2)):
+            c.execute(insert(schema).values(version=2, applied=now))
+        c.execute(insert(schema).values(version=3, applied=now))
 
 
 def upsert(c, table, keys, values):
