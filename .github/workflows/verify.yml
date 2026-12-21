@@ -1,0 +1,24 @@
+name: Verify CodeVerse
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm}
+      - run: python -m pip install -r requirements-dev.txt
+      - run: npm ci
+      - run: npm run build
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q
+      - run: npm audit --omit=dev --audit-level=high
+      - run: python -m pip install pip-audit && python -m pip_audit -r requirements.txt
+      - run: docker build -t codeverse-app:ci .
+      - run: docker build -t codeverse-runner:ci ./runner
+

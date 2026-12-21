@@ -1,0 +1,594 @@
+import hashlib
+import hmac
+import os
+import secrets
+import subprocess
+import sys
+import time
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
+from . import store as db
+from .curriculum import public_mission
+from .engine import initial
+
+
+@asynccontextmanager
+async def lifespan(app):
+    db.initialize()
+    worker = None
+    if os.getenv("CODEVERSE_WORKER", "local") == "local":
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "backend.worker", "--parent-pipe"],
+            cwd=db.ROOT,
+            stdin=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    try:
+        yield
+    finally:
+        if worker:
+            worker.stdin.close()
+            try:
+                worker.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                worker.terminate()
+                worker.wait(timeout=5)
+
+
+api = FastAPI(title="CodeVerse Expedition API", version="0.1.0", lifespan=lifespan)
+COOKIE = "cv_session"
+TTL = 60 * 60 * 24 * 30
+
+
+def fail(status, msg):
+    raise HTTPException(status, msg)
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@api.middleware("http")
+async def guards(req, call):
+    if req.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = req.headers.get("origin")
+        if req.headers.get("x-codeverse") != "1" or (
+            origin
+            and urlsplit(origin).netloc != req.headers.get("host")
+            and origin != os.getenv("CODEVERSE_DEV_ORIGIN", "http://127.0.0.1:5173")
+        ):
+            return JSONResponse({"detail": "Refresh the page and try again."}, 403)
+        try:
+            length = int(req.headers.get("content-length") or 0)
+        except ValueError:
+            return JSONResponse({"detail": "Invalid request length."}, 400)
+        if length > 60000:
+            return JSONResponse({"detail": "Request is too large."}, 413)
+        if "content-length" not in req.headers:
+            body = bytearray()
+            async for chunk in req.stream():
+                if len(body) + len(chunk) > 60000:
+                    return JSONResponse({"detail": "Request is too large."}, 413)
+                body.extend(chunk)
+            req._body = bytes(body)
+    res = await call(req)
+    res.headers["X-Content-Type-Options"] = "nosniff"
+    res.headers["Referrer-Policy"] = "same-origin"
+    res.headers["X-Frame-Options"] = "DENY"
+    if req.url.path.startswith("/api"):
+        res.headers["Cache-Control"] = "no-store"
+    return res
+
+
+def session(res, uid):
+    token = secrets.token_urlsafe(32)
+    with db.engine.begin() as c:
+        c.execute(delete(db.sessions).where(db.sessions.c.expires < time.time()))
+        c.execute(
+            insert(db.sessions).values(
+                id=digest(token), user_id=uid, expires=time.time() + TTL
+            )
+        )
+    res.set_cookie(
+        COOKIE,
+        token,
+        httponly=True,
+        secure=os.getenv("CODEVERSE_HTTPS") == "1",
+        samesite="strict",
+        max_age=TTL,
+    )
+
+
+def optional_user(req):
+    with db.engine.connect() as c:
+        return (
+            c.execute(
+                select(db.users)
+                .join(db.sessions)
+                .where(
+                    db.sessions.c.id == digest(req.cookies.get(COOKIE, "")),
+                    db.sessions.c.expires > time.time(),
+                )
+            )
+            .mappings()
+            .first()
+        )
+
+
+def user(req: Request):
+    u = optional_user(req)
+    if u is None:
+        fail(401, "Start a session to save your expedition.")
+    return u
+
+
+def admin(u=Depends(user)):
+    if not u["admin"]:
+        fail(403, "Studio access requires an administrator account.")
+    return u
+
+
+def throttle(key, allowed, period):
+    now = time.time()
+    with db.engine.begin() as c:
+        c.execute(delete(db.limits).where(db.limits.c.expires<now))
+        if db.engine.dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as ins
+        else:
+            from sqlalchemy.dialects.postgresql import insert as ins
+        from sqlalchemy import case
+
+        stmt = ins(db.limits).values(id=digest(key), count=1, expires=now + period)
+        expired = db.limits.c.expires <= now
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["id"],
+            set_={
+                "count": case((expired, 1), else_=db.limits.c.count + 1),
+                "expires": case((expired, now + period), else_=db.limits.c.expires),
+            },
+        ).returning(db.limits.c.count)
+        count = c.scalar(stmt)
+    if count > allowed:
+        fail(429, "Take a moment before trying again.")
+
+
+def ip(req):
+    return req.client.host if req.client else "local"
+
+
+def passwd(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return (
+        salt
+        + "."
+        + hashlib.scrypt(
+            password.encode(),
+            salt=bytes.fromhex(salt),
+            n=2**15,
+            r=8,
+            p=1,
+            maxmem=64 * 1024 * 1024,
+        ).hex()
+    )
+
+
+class Account(BaseModel):
+    handle: str = Field(min_length=3, max_length=28, pattern=r"^[a-zA-Z0-9_]+$")
+    password: str = Field(min_length=10, max_length=128)
+
+
+class Reset(Account):
+    recovery: str = Field(min_length=16, max_length=128)
+
+
+class Preferences(BaseModel):
+    nickname: str = Field(min_length=1, max_length=32)
+    theme: str = Field(pattern="^(light|dark)$")
+    motion: bool = True
+    sound: bool = False
+    world: str = Field(pattern="^(python|c|cpp|java|javascript|sql)$")
+
+
+class Source(BaseModel):
+    code: str = Field(max_length=12000)
+
+
+class Run(Source):
+    mission: str = Field(max_length=96)
+    submit: bool = False
+
+
+class Tutor(BaseModel):
+    mission: str = Field(max_length=96)
+    kind: str = Field(pattern="^(hint|analogy|solution|explain|model)$")
+    code: str = Field(default="", max_length=12000)
+
+
+def info(u):
+    return {k: u[k] for k in ("id", "handle", "nickname", "preferences", "admin")}
+
+
+@api.post("/api/session")
+def guest(req: Request, res: Response):
+    u = optional_user(req)
+    if u:
+        return info(u)
+    throttle("guest" + ip(req), 80, 3600)
+    uid = secrets.token_hex(16)
+    item = dict(
+        id=uid,
+        handle=None,
+        password=None,
+        nickname="Explorer",
+        admin=False,
+        preferences={
+            "theme": "dark",
+            "motion": True,
+            "sound": False,
+            "world": "python",
+        },
+        created=time.time(),
+    )
+    with db.engine.begin() as c:
+        c.execute(insert(db.users).values(**item))
+    session(res, uid)
+    return info(item)
+
+
+@api.post("/api/register")
+def register(data: Account, req: Request, res: Response, u=Depends(user)):
+    throttle("register" + ip(req), 12, 3600)
+    if u["handle"]:
+        fail(409, "This explorer already has a sign-in.")
+    recovery = secrets.token_urlsafe(24)
+    try:
+        with db.engine.begin() as c:
+            if not c.execute(
+                update(db.users)
+                .where(db.users.c.id == u["id"], db.users.c.handle.is_(None))
+                .values(
+                    handle=data.handle.lower(),
+                    nickname=data.handle,
+                    password=passwd(data.password),
+                )
+            ).rowcount:
+                fail(409, "This explorer already has a sign-in.")
+            c.execute(
+                insert(db.recovery).values(user_id=u["id"], digest=digest(recovery))
+            )
+            c.execute(delete(db.sessions).filter_by(user_id=u["id"]))
+    except IntegrityError:
+        fail(409, "That explorer name is already taken.")
+    session(res, u["id"])
+    return {"recovery": recovery}
+
+
+@api.post("/api/login")
+def login(data: Account, req: Request, res: Response):
+    throttle("login" + ip(req), 20, 600)
+    with db.engine.connect() as c:
+        u = (
+            c.execute(select(db.users).filter_by(handle=data.handle.lower()))
+            .mappings()
+            .first()
+        )
+    stored = u["password"] if u else "00" * 16 + "." + "00" * 64
+    if (
+        not hmac.compare_digest(passwd(data.password, stored.split(".")[0]), stored)
+        or not u
+    ):
+        fail(401, "Check your explorer name and password.")
+    session(res, u["id"])
+    return info(u)
+
+
+@api.post("/api/reset")
+def reset(data: Reset, req: Request):
+    throttle("reset" + ip(req), 12, 600)
+    with db.engine.begin() as c:
+        uid = c.scalar(select(db.users.c.id).filter_by(handle=data.handle.lower()))
+        new = secrets.token_urlsafe(24)
+        if (
+            not uid
+            or not c.execute(
+                update(db.recovery)
+                .where(
+                    db.recovery.c.user_id == uid,
+                    db.recovery.c.digest == digest(data.recovery),
+                )
+                .values(digest=digest(new))
+            ).rowcount
+        ):
+            fail(400, "The recovery details did not match.")
+        c.execute(
+            update(db.users).filter_by(id=uid).values(password=passwd(data.password))
+        )
+        c.execute(delete(db.sessions).filter_by(user_id=uid))
+    return {"recovery": new}
+
+
+@api.post("/api/logout")
+def logout(req: Request, res: Response):
+    with db.engine.begin() as c:
+        c.execute(delete(db.sessions).filter_by(id=digest(req.cookies.get(COOKIE, ""))))
+    res.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@api.delete("/api/me")
+def remove(res: Response, u=Depends(user)):
+    with db.engine.begin() as c:
+        c.execute(delete(db.users).filter_by(id=u["id"]))
+    res.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@api.put("/api/preferences")
+def preferences(data: Preferences, u=Depends(user)):
+    with db.engine.begin() as c:
+        c.execute(
+            update(db.users)
+            .filter_by(id=u["id"])
+            .values(
+                nickname=data.nickname.strip() or "Explorer",
+                preferences=data.model_dump(exclude={"nickname"}),
+            )
+        )
+    return {"ok": True}
+
+
+def mission(c, mid):
+    m = c.scalar(select(db.missions.c.data).filter_by(id=mid, published=True))
+    if not m:
+        fail(404, "This mission is unavailable.")
+    return m
+
+
+@api.get("/api/catalog")
+def catalog():
+    with db.engine.connect() as c:
+        worlds = c.scalars(select(db.worlds.c.data)).all()
+        ms = [
+            {
+                k: m[k]
+                for k in (
+                    "id",
+                    "world",
+                    "number",
+                    "title",
+                    "concept",
+                    "xp",
+                    "prerequisite",
+                )
+            }
+            for m in c.scalars(
+                select(db.missions.c.data)
+                .where(db.missions.c.published == True)
+                .order_by(db.missions.c.number)
+            )
+        ]
+    return {
+        "worlds": worlds,
+        "missions": ms,
+        "mode": "native" if os.getenv("CODEVERSE_NATIVE") == "1" else "teaching",
+    }
+
+
+@api.get("/api/me")
+def profile(u=Depends(user)):
+    with db.engine.connect() as c:
+        wins = [
+            dict(row)
+            for row in c.execute(
+                select(db.awards).filter_by(user_id=u["id"])
+            ).mappings()
+        ]
+        recent = [
+            dict(row)
+            for row in c.execute(
+                select(
+                    db.jobs.c.mission,
+                    db.jobs.c.created,
+                    db.jobs.c.submit,
+                    db.jobs.c.state,
+                    db.jobs.c.result,
+                )
+                .filter_by(user_id=u["id"])
+                .order_by(db.jobs.c.created.desc())
+                .limit(15)
+            ).mappings()
+        ]
+        for row in recent:
+            result = row.pop("result") or {}
+            row["passed"] = result.get("passed")
+        attempts = c.scalar(
+            select(func.count())
+            .select_from(db.jobs)
+            .where(db.jobs.c.user_id == u["id"], db.jobs.c.submit == True)
+        )
+        last = c.scalar(
+            select(db.drafts.c.mission)
+            .filter_by(user_id=u["id"])
+            .order_by(db.drafts.c.updated.desc())
+            .limit(1)
+        )
+    return {
+        **info(u),
+        "wins": wins,
+        "xp": sum(w["xp"] for w in wins),
+        "attempts": attempts,
+        "recent": recent,
+        "last": last,
+    }
+
+
+@api.get("/api/missions/{mid}")
+def read_mission(mid: str, u=Depends(user)):
+    with db.engine.connect() as c:
+        m = mission(c, mid)
+        draft = c.scalar(
+            select(db.drafts.c.code).filter_by(user_id=u["id"], mission=mid)
+        )
+    return {**public_mission(m), "initial": initial(m["scene"]), "draft": draft}
+
+
+@api.put("/api/missions/{mid}/draft")
+def save(mid: str, data: Source, u=Depends(user)):
+    with db.engine.begin() as c:
+        mission(c, mid)
+        db.upsert(
+            c,
+            db.drafts,
+            {"user_id": u["id"], "mission": mid},
+            {"code": data.code, "updated": time.time()},
+        )
+    return {"ok": True}
+
+
+@api.get("/api/missions/{mid}/history")
+def history(mid: str, u=Depends(user)):
+    with db.engine.connect() as c:
+        return [
+            dict(r)
+            for r in c.execute(
+                select(db.jobs.c.code, db.jobs.c.created, db.jobs.c.state)
+                .filter_by(user_id=u["id"], mission=mid)
+                .order_by(db.jobs.c.created.desc())
+                .limit(12)
+            ).mappings()
+        ]
+
+
+@api.post("/api/jobs", status_code=202)
+def enqueue(data: Run, u=Depends(user)):
+    throttle("run" + u["id"], 35, 60)
+    jid = secrets.token_hex(16)
+    with db.engine.begin() as c:
+        m = mission(c, data.mission)
+        if (
+            data.submit
+            and m["prerequisite"]
+            and not c.scalar(
+                select(db.awards.c.mission).filter_by(
+                    user_id=u["id"], mission=m["prerequisite"]
+                )
+            )
+        ):
+            fail(409, "Submit the previous mission first to unlock this checkpoint.")
+        if (
+            c.scalar(
+                select(func.count())
+                .select_from(db.jobs)
+                .where(db.jobs.c.state.in_(["queued", "running"]))
+            )
+            >= 80
+        ):
+            fail(429, "The execution queue is full. Try again shortly.")
+        c.execute(
+            insert(db.jobs).values(
+                id=jid,
+                user_id=u["id"],
+                mission=m["id"],
+                version=m["version"],
+                code=data.code,
+                submit=data.submit,
+                state="queued",
+                created=time.time(),
+            )
+        )
+        db.upsert(
+            c,
+            db.drafts,
+            {"user_id": u["id"], "mission": m["id"]},
+            {"code": data.code, "updated": time.time()},
+        )
+    return {"id": jid}
+
+
+@api.get("/api/jobs/{jid}")
+def status(jid: str, u=Depends(user)):
+    with db.engine.connect() as c:
+        job = (
+            c.execute(
+                select(db.jobs.c.id, db.jobs.c.state, db.jobs.c.result).filter_by(
+                    id=jid, user_id=u["id"]
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if not job:
+        fail(404, "Execution not found.")
+    return dict(job)
+
+
+@api.delete("/api/jobs/{jid}")
+def cancel(jid: str, u=Depends(user)):
+    with db.engine.begin() as c:
+        c.execute(
+            update(db.jobs)
+            .where(
+                db.jobs.c.id == jid,
+                db.jobs.c.user_id == u["id"],
+                db.jobs.c.state.in_(["queued", "running"]),
+            )
+            .values(state="cancelled")
+        )
+    return status(jid, u)
+
+
+@api.post("/api/tutor")
+def tutor(data: Tutor, u=Depends(user)):
+    throttle("tutor" + u["id"], 40, 60)
+    with db.engine.begin() as c:
+        m = mission(c, data.mission)
+        key = {"user_id": u["id"], "mission": m["id"]}
+        n = c.scalar(select(db.hints.c.count).filter_by(**key)) or 0
+        if data.kind == "hint":
+            db.upsert(c, db.hints, key, {"count": n + 1})
+            answer = ([m["explanation"], m["mistake"]] + m["hints"][1:])[min(n, 2)]
+        elif data.kind == "solution":
+            answer = m["solution"]
+        elif data.kind == "analogy":
+            answer = m["analogy"]
+        else:
+            last = c.scalar(
+                select(db.jobs.c.result)
+                .filter_by(**key, state="done")
+                .order_by(db.jobs.c.created.desc())
+                .limit(1)
+            )
+            answer = (
+                (last["feedback"] + " " if last and not last["passed"] else "")
+                + m["explanation"]
+                + "\n\n"
+                + m["example"]
+            )
+    if data.kind == "model":
+        from .tutor import model_hint
+
+        answer = model_hint(m, data.code, answer)
+    return {"answer": answer, "concept": m["concept"]}
+
+
+@api.get("/api/health")
+def health():
+    with db.engine.connect() as c:
+        c.scalar(select(db.schema.c.version))
+    return {"status": "ok"}
+
+
+from .studio import router
+
+api.include_router(router)
+from .learning import router as learning_router
+
+api.include_router(learning_router)
+if (db.ROOT / "dist").is_dir():
+    api.mount("/", StaticFiles(directory=db.ROOT / "dist", html=True), name="game")
