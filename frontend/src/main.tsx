@@ -31,6 +31,7 @@ import { createRoot } from "react-dom/client";
 import { api, Catalog, fmt, go, level, Profile, Summary, World } from "./model";
 import { Account, Studio } from "./panels";
 import { PracticeArena } from "./practice";
+import { LearningLibrary } from "./library";
 import { Dialog } from "./dialog";
 import "./style.css";
 const MissionRoom = React.lazy(() =>
@@ -499,6 +500,13 @@ function WorldCard({
     </a>
   );
 }
+const TIERS = ["Beginner", "Intermediate", "Advanced", "DSA"] as const;
+const TIER_LABELS: Record<string, string> = {
+  Beginner: "Beginner expedition",
+  Intermediate: "Intermediate systems",
+  Advanced: "Advanced techniques",
+  DSA: "Data structures & algorithms",
+};
 function WorldMap({
   world: w,
   missions,
@@ -508,6 +516,14 @@ function WorldMap({
   missions: Summary[];
   done: Set<string>;
 }) {
+  const [tierFilter, setTierFilter] = useState<string>("All");
+  const availableTiers = TIERS.filter((t) =>
+    missions.some((m) => (m.tier || "Beginner") === t),
+  );
+  const shownTiers =
+    tierFilter === "All"
+      ? availableTiers
+      : availableTiers.filter((t) => t === tierFilter);
   return (
     <>
       <a className="back" href="#atlas">
@@ -533,56 +549,77 @@ function WorldMap({
       <div className="sectionheading">
         <div>
           <div className="eyebrow muted">CAMPAIGN MAP</div>
-          <h2>Beginner expedition</h2>
+          <h2>Beginner to DSA</h2>
         </div>
         <span>
           {missions.filter((m) => done.has(m.id)).length} / {missions.length}{" "}
           cleared
         </span>
       </div>
-      <div className="pathlist">
-        {missions.map((m) => (
-          <a className="pathrow" key={m.id} href={"#mission/" + m.id}>
-            <span className={"node " + (done.has(m.id) ? "complete" : "")}>
-              {done.has(m.id) ? <Check size={17} /> : fmt(m.number)}
-            </span>
-            <span>
-              <small>{m.concept}</small>
-              <b>{m.title}</b>
-            </span>
-            <span className="pathstatus">
-              {done.has(m.id)
-                ? "Completed"
-                : !m.prerequisite || done.has(m.prerequisite)
-                  ? "Available"
-                  : "Practice available"}
-            </span>
-            <span className="xp">{m.xp} XP</span>
-            <ChevronRight size={17} />
-          </a>
-        ))}
+      <div className="tier-tabs" role="tablist" aria-label="Filter by tier">
+        {["All", ...availableTiers].map((t) => {
+          const count =
+            t === "All"
+              ? missions.length
+              : missions.filter((m) => (m.tier || "Beginner") === t).length;
+          return (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={tierFilter === t}
+              className={"tier-tab " + (tierFilter === t ? "active" : "")}
+              onClick={() => setTierFilter(t)}
+            >
+              {t} <span>{count}</span>
+            </button>
+          );
+        })}
       </div>
+      {shownTiers.map((tier) => {
+        const group = missions.filter((m) => (m.tier || "Beginner") === tier);
+        const cleared = group.filter((m) => done.has(m.id)).length;
+        return (
+          <section key={tier} className="tier-group">
+            <div className="tier-heading">
+              <h3>{TIER_LABELS[tier] || tier}</h3>
+              <span>
+                {cleared} / {group.length} cleared
+              </span>
+            </div>
+            <div className="pathlist">
+              {group.map((m) => (
+                <a className="pathrow" key={m.id} href={"#mission/" + m.id}>
+                  <span
+                    className={"node " + (done.has(m.id) ? "complete" : "")}
+                  >
+                    {done.has(m.id) ? <Check size={17} /> : fmt(m.number)}
+                  </span>
+                  <span>
+                    <small>{m.concept}</small>
+                    <b>{m.title}</b>
+                  </span>
+                  <span className="pathstatus">
+                    {done.has(m.id)
+                      ? "Completed"
+                      : !m.prerequisite || done.has(m.prerequisite)
+                        ? "Available"
+                        : "Practice available"}
+                  </span>
+                  <span className="xp">{m.xp} XP</span>
+                  <ChevronRight size={17} />
+                </a>
+              ))}
+            </div>
+          </section>
+        );
+      })}
     </>
   );
 }
 
 function Field({ page, cat, me }: { page: string; cat: Catalog; me: Profile }) {
-  const [term, setTerm] = useState("");
   const won = new Set(me.wins.map((w) => w.mission));
   const mission = (id: string) => cat.missions.find((m) => m.id === id);
-  const rows = (ms: Summary[]) =>
-    ms.map((m) => (
-      <a className="listrow" key={m.id} href={"#mission/" + m.id}>
-        <span className="badge">
-          {cat.worlds.find((w) => w.id === m.world)?.language}
-        </span>
-        <span>
-          <b>{m.title}</b>
-          <small>{m.concept}</small>
-        </span>
-        <ArrowUpRight size={16} />
-      </a>
-    ));
   if (page === "help")
     return (
       <>
@@ -729,31 +766,6 @@ function Field({ page, cat, me }: { page: string; cat: Catalog; me: Profile }) {
     );
   }
   if (page === "practice") return <PracticeArena cat={cat} me={me} />;
-  return (
-    <>
-      <div className="eyebrow">FIELD GUIDE</div>
-      <h1>Learning Library</h1>
-      <p>
-        Find an explanation, an example and a playable mission for each concept.
-      </p>
-      <div className="panel">
-        <label className="inputlabel">
-          Search concepts
-          <input
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            placeholder="Try loops or variables"
-          />
-        </label>
-        {rows(
-          cat.missions.filter((m) =>
-            (m.concept + m.title + m.world)
-              .toLowerCase()
-              .includes(term.toLowerCase()),
-          ),
-        )}
-      </div>
-    </>
-  );
+  return <LearningLibrary cat={cat} />;
 }
 createRoot(document.getElementById("root")!).render(<App />);

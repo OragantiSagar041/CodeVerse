@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # CodeVerse
 
 **Learn. Play. Code.** Write a program, run it in a worker, and watch its output move a rover, repair memory, build a settlement, dispatch trams, toggle lanterns or uncover evidence. The local release includes 43 authored missions across six worlds, an accessible code editor, a private learner profile and a versioned level studio.
@@ -83,3 +84,6 @@ Interactive API documentation is available at [localhost /docs](http://127.0.0.1
 
 [Deployment and operations](docs/operations.md) · [Architecture and security](docs/architecture.md) · [Curriculum roadmap and delivery status](ROADMAP.md)
 
+=======
+# CodeVerse
+>>>>>>> b0977d369c63cd8c34344490b86b9bd1e0b940db

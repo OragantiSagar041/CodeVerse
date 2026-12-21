@@ -560,6 +560,9 @@ seed_fieldwork(add, trail, bank, case, RECORDS, OTHER)
 from .repairs import seed as seed_repairs
 
 seed_repairs(add, trail, bank, case, RECORDS, OTHER)
+from .mastery import seed as seed_mastery
+
+seed_mastery(add, trail, bank, case, RECORDS, OTHER)
 
 
 def public_mission(m):

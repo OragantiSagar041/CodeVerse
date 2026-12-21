@@ -172,6 +172,15 @@ recovery = Table(
     ref("user_id", "users.id", True),
     required("digest", String(128)),
 )
+tutorials = Table(
+    "topic_tutorials",
+    meta,
+    ref("user_id", "users.id", True),
+    Column("mission", String(96), primary_key=True, nullable=False),
+    required("url", Text),
+    required("label", String(120)),
+    required("updated", Float),
+)
 
 
 def initialize():

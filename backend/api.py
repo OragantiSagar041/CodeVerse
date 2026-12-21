@@ -204,6 +204,83 @@ class Run(Source):
     submit: bool = False
 
 
+class TutorialTag(BaseModel):
+    url: str = Field(min_length=8, max_length=500)
+    label: str = Field(default="YouTube tutorial", max_length=120)
+
+
+@api.get("/api/tutorials")
+def get_tutorials(u=Depends(user)):
+    with db.engine.connect() as c:
+        rows = (
+            c.execute(
+                select(
+                    db.tutorials.c.mission,
+                    db.tutorials.c.url,
+                    db.tutorials.c.label,
+                    db.tutorials.c.updated,
+                ).where(db.tutorials.c.user_id == u["id"])
+            )
+            .mappings()
+            .all()
+        )
+    return {
+        r["mission"]: {
+            "url": r["url"],
+            "label": r["label"],
+            "updated": r["updated"],
+        }
+        for r in rows
+    }
+
+
+@api.get("/api/syllabus")
+def get_syllabus():
+    from .syllabus import LEVEL_FOCUS, LEVEL_NAMES, STAGES, SYLLABUS
+
+    return {
+        "modules": SYLLABUS,
+        "total_modules": len(SYLLABUS),
+        "planned_missions": len(SYLLABUS) * 5,
+        "levels": [
+            {"level": k, "name": LEVEL_NAMES[k], "focus": LEVEL_FOCUS[k]}
+            for k in sorted(LEVEL_NAMES)
+        ],
+        "stages": [{"name": n, "description": d} for n, d in STAGES],
+    }
+
+
+@api.put("/api/tutorials/{mid}")
+def save_tutorial(mid: str, data: TutorialTag, u=Depends(user)):
+    from .syllabus import SYLLABUS_IDS
+
+    url = data.url.strip()
+    if not (url.startswith("https://") or url.startswith("http://")):
+        fail(400, "Use a valid http:// or https:// tutorial link.")
+    label = data.label.strip() or "YouTube tutorial"
+    with db.engine.begin() as c:
+        if mid not in SYLLABUS_IDS:
+            mission(c, mid)
+        db.upsert(
+            c,
+            db.tutorials,
+            {"user_id": u["id"], "mission": mid},
+            {"url": url, "label": label, "updated": time.time()},
+        )
+    return {"mission": mid, "url": url, "label": label}
+
+
+@api.delete("/api/tutorials/{mid}")
+def delete_tutorial(mid: str, u=Depends(user)):
+    with db.engine.begin() as c:
+        c.execute(
+            delete(db.tutorials).where(
+                db.tutorials.c.user_id == u["id"], db.tutorials.c.mission == mid
+            )
+        )
+    return {"ok": True}
+
+
 class Tutor(BaseModel):
     mission: str = Field(max_length=96)
     kind: str = Field(pattern="^(hint|analogy|solution|explain|model)$")
@@ -350,6 +427,21 @@ def mission(c, mid):
     return m
 
 
+def default_tutorial(world, concept):
+    from urllib.parse import quote_plus
+
+    lang_name = {
+        "python": "Python",
+        "c": "C programming",
+        "cpp": "C++",
+        "java": "Java",
+        "javascript": "JavaScript",
+        "sql": "SQL",
+    }.get(world, world)
+    q = quote_plus(f"{lang_name} {concept} tutorial")
+    return f"https://www.youtube.com/results?search_query={q}"
+
+
 @api.get("/api/catalog")
 def catalog():
     with db.engine.connect() as c:
@@ -369,6 +461,11 @@ def catalog():
                     )
                 },
                 "tier": m.get("tier", "Beginner"),
+                "explanation": m.get("explanation", ""),
+                "analogy": m.get("analogy", ""),
+                "example": m.get("example", ""),
+                "tutorial": m.get("tutorial")
+                or default_tutorial(m["world"], m["concept"]),
             }
             for m in c.scalars(
                 select(db.missions.c.data)
@@ -438,7 +535,24 @@ def read_mission(mid: str, u=Depends(user)):
         draft = c.scalar(
             select(db.drafts.c.code).filter_by(user_id=u["id"], mission=mid)
         )
-    return {**public_mission(m), "initial": initial(m["scene"]), "draft": draft}
+        tag = (
+            c.execute(
+                select(db.tutorials.c.url, db.tutorials.c.label).filter_by(
+                    user_id=u["id"], mission=mid
+                )
+            )
+            .mappings()
+            .first()
+        )
+    return {
+        **public_mission(m),
+        "initial": initial(m["scene"]),
+        "draft": draft,
+        "tutorial": tag["url"]
+        if tag
+        else (m.get("tutorial") or default_tutorial(m["world"], m["concept"])),
+        "tutorial_label": tag["label"] if tag else "Watch YouTube tutorial",
+    }
 
 
 @api.put("/api/missions/{mid}/draft")

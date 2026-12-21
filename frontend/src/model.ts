@@ -14,8 +14,18 @@ export type Summary = {
   number: number;
   title: string;
   concept: string;
+  tier?: string;
+  explanation?: string;
+  analogy?: string;
+  example?: string;
+  tutorial?: string;
   xp: number;
   prerequisite: string | null;
+};
+export type TutorialTag = {
+  url: string;
+  label: string;
+  updated?: number;
 };
 export type Scene = {
   kind: string;
@@ -45,6 +55,8 @@ export type Mission = Summary & {
   example: string;
   starter: string;
   draft: string | null;
+  tutorial?: string;
+  tutorial_label?: string;
   scene: Scene;
   initial: Frame["state"];
   mistake: string;

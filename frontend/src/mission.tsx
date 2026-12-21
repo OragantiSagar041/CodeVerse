@@ -30,6 +30,7 @@ import {
 import React, { useEffect, useRef, useState } from "react";
 import { Debugger } from "./debug";
 import { Dialog } from "./dialog";
+import { youtubeEmbedUrl } from "./library";
 import { Editor } from "./editor";
 import {
   api,
@@ -188,7 +189,13 @@ export function MissionRoom({
     [tutor, setTutor] = useState(""),
     [history, setHistory] = useState<{ code: string; created: number }[]>(),
     [submitted, setSubmitted] = useState(false),
-    [split, setSplit] = useState(50);
+    [split, setSplit] = useState(50),
+    [showExample, setShowExample] = useState(false),
+    [showTagForm, setShowTagForm] = useState(false),
+    [showEmbed, setShowEmbed] = useState(false),
+    [tagUrl, setTagUrl] = useState(""),
+    [tagLabel, setTagLabel] = useState(""),
+    [tagMsg, setTagMsg] = useState("");
   const active = useRef(true),
     soundtrack = useRef<HTMLAudioElement>(null),
     job = useRef(""),
@@ -344,10 +351,160 @@ export function MissionRoom({
         <div className="brieficon">
           <Flag size={19} />
         </div>
-        <div>
-          <small>MISSION BRIEF</small>
+        <div className="brief-body">
+          <small>
+            MISSION BRIEF · {m.concept.toUpperCase()}
+          </small>
           <p>{m.story}</p>
           <b>{m.instructions}</b>
+          <div className="brief-learn">
+            <p className="brief-explanation">
+              <strong>Topic explanation:</strong> {m.explanation}
+            </p>
+            <div className="brief-links">
+              <a
+                className="lib-btn lib-btn-yt"
+                href={
+                  m.tutorial ||
+                  `https://www.youtube.com/results?search_query=${encodeURIComponent(
+                    m.world + " " + m.concept + " tutorial",
+                  )}`
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {m.tutorial_label || "Watch YouTube tutorial"}
+              </a>
+              {m.tutorial && youtubeEmbedUrl(m.tutorial) && (
+                <button
+                  className="lib-btn"
+                  type="button"
+                  onClick={() => setShowEmbed((v) => !v)}
+                >
+                  {showEmbed ? "Hide video" : "Play inline"}
+                </button>
+              )}
+              <button
+                className={"lib-btn " + (showExample ? "active" : "")}
+                type="button"
+                aria-expanded={showExample}
+                onClick={() => {
+                  setShowExample((v) => !v);
+                  setTab("Concept");
+                }}
+              >
+                {showExample
+                  ? "Hide code example & analogy"
+                  : "See code example & analogy"}
+              </button>
+              <button
+                className={"lib-btn " + (showTagForm ? "active" : "")}
+                type="button"
+                aria-expanded={showTagForm}
+                onClick={() => {
+                  setTagMsg("");
+                  setTagUrl(
+                    m.tutorial && youtubeEmbedUrl(m.tutorial)
+                      ? m.tutorial
+                      : "",
+                  );
+                  setTagLabel(
+                    m.tutorial_label &&
+                      m.tutorial_label !== "Watch YouTube tutorial"
+                      ? m.tutorial_label
+                      : `${m.concept} tutorial`,
+                  );
+                  setShowTagForm((v) => !v);
+                }}
+              >
+                {showTagForm ? "Close tag form" : "Tag YouTube video"}
+              </button>
+              <a className="lib-btn" href="#library">
+                All topics in Library
+              </a>
+            </div>
+            {showEmbed && m.tutorial && youtubeEmbedUrl(m.tutorial) && (
+              <div className="lib-embed">
+                <iframe
+                  src={youtubeEmbedUrl(m.tutorial)!}
+                  title={m.tutorial_label || m.concept}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+            )}
+            {showExample && (
+              <div className="brief-inline-box">
+                <p>
+                  <strong>Analogy:</strong> {m.analogy}
+                </p>
+                <pre className="lib-example">{m.example}</pre>
+                <p>
+                  <strong>Common mistake:</strong> {m.mistake}
+                </p>
+              </div>
+            )}
+            {showTagForm && (
+              <form
+                className="lib-tag-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setTagMsg("Saving…");
+                  void api<{ url: string; label: string }>(
+                    "/tutorials/" + m.id,
+                    "PUT",
+                    { url: tagUrl, label: tagLabel },
+                  )
+                    .then((saved) => {
+                      setM((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              tutorial: saved.url,
+                              tutorial_label: saved.label,
+                            }
+                          : prev,
+                      );
+                      setTagMsg("Saved! Click the YouTube button above to watch.");
+                      setShowTagForm(false);
+                    })
+                    .catch((ex: Error) => setTagMsg(ex.message));
+                }}
+              >
+                <label className="inputlabel">
+                  YouTube or tutorial URL
+                  <input
+                    required
+                    type="url"
+                    value={tagUrl}
+                    onChange={(e) => setTagUrl(e.target.value)}
+                    placeholder="https://www.youtube.com/watch?v=..."
+                  />
+                </label>
+                <label className="inputlabel">
+                  Button label
+                  <input
+                    value={tagLabel}
+                    onChange={(e) => setTagLabel(e.target.value)}
+                    placeholder="e.g. Python Basics Explained"
+                  />
+                </label>
+                <div className="lib-tag-buttons">
+                  <button className="primary" type="submit">
+                    Save video tag
+                  </button>
+                  <button type="button" onClick={() => setShowTagForm(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+            {tagMsg && (
+              <p className="lib-ok" role="status">
+                {tagMsg}
+              </p>
+            )}
+          </div>
         </div>
       </div>
       <div
@@ -659,6 +816,24 @@ export function MissionRoom({
             <p>
               <b>Common mistake</b> · {m.mistake}
             </p>
+            <div className="concept-links">
+              <a
+                className="lib-btn lib-btn-yt"
+                href={
+                  m.tutorial ||
+                  `https://www.youtube.com/results?search_query=${encodeURIComponent(
+                    m.world + " " + m.concept + " tutorial",
+                  )}`
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {m.tutorial_label || "Watch YouTube tutorial"}
+              </a>
+              <a className="lib-btn" href="#library">
+                Tag custom video in Library
+              </a>
+            </div>
           </div>
         ) : (
           <div>
