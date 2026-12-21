@@ -138,12 +138,27 @@ def digest(token):
 @api.middleware("http")
 async def guards(req, call):
     if req.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = req.headers.get("origin")
-        if req.headers.get("x-codeverse") != "1" or (
-            origin
-            and urlsplit(origin).netloc != req.headers.get("host")
-            and origin != os.getenv("CODEVERSE_DEV_ORIGIN", "http://127.0.0.1:5173")
-        ):
+        origin = (req.headers.get("origin") or "").rstrip("/")
+        origin_host = urlsplit(origin).netloc if origin else ""
+        req_host = req.headers.get("host") or ""
+        fwd_host = (req.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        allowed_origins = {
+            os.getenv("CODEVERSE_DEV_ORIGIN", "http://127.0.0.1:5173").rstrip("/"),
+            os.getenv("APP_URL", "").rstrip("/"),
+            *[
+                o.strip().rstrip("/")
+                for o in os.getenv("ALLOWED_ORIGINS", "").split(",")
+                if o.strip()
+            ],
+        }
+        allowed_origins.discard("")
+        origin_ok = (
+            not origin
+            or origin_host == req_host
+            or (fwd_host and origin_host == fwd_host)
+            or origin in allowed_origins
+        )
+        if req.headers.get("x-codeverse") != "1" or not origin_ok:
             return JSONResponse({"detail": "Refresh the page and try again."}, 403)
         try:
             length = int(req.headers.get("content-length") or 0)
