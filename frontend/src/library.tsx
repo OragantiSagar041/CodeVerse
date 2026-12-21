@@ -91,6 +91,13 @@ export function LearningLibrary({ cat }: { cat: Catalog }) {
       .catch(() => undefined);
   }, []);
 
+  const [doneModules] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("cv_done_modules") || "[]");
+    } catch {
+      return [];
+    }
+  });
   const worldById = new Map(cat.worlds.map((w) => [w.id, w]));
   const missionById = new Map(cat.missions.map((m) => [m.id, m]));
 
@@ -449,41 +456,69 @@ export function LearningLibrary({ cat }: { cat: Catalog }) {
                     <span className="lib-tier">
                       L{mod.level} · {mod.level_name}
                     </span>
+                    {doneModules.includes(mod.id) && (
+                      <span className="lib-tagged">
+                        <Check size={12} /> Done
+                      </span>
+                    )}
                     {custom && (
                       <span className="lib-tagged">
                         <Check size={12} /> Tagged
                       </span>
                     )}
                   </div>
-                  <h3>{mod.title}</h3>
+                  <h3>
+                    <a className="lib-title-link" href={"#module/" + mod.id}>
+                      {mod.title}
+                    </a>
+                  </h3>
                   <p className="lib-desc">{mod.topics}</p>
                   <div className="lib-stages" aria-label="Five learning stages">
-                    {(syllabus?.stages || []).map((st, idx) => (
-                      <span
-                        key={st.name}
-                        className={
-                          "lib-stage " + (idx === 0 || linked.length ? "ready" : "")
-                        }
-                        title={st.description}
-                      >
-                        {idx + 1}. {st.name.split(" ")[0]}
-                      </span>
-                    ))}
+                    {(syllabus?.stages || []).map((st, idx) => {
+                      const stageKeys = [
+                        "learn",
+                        "guided",
+                        "independent",
+                        "debug",
+                        "boss",
+                      ];
+                      return (
+                        <a
+                          key={st.name}
+                          href={`#module/${mod.id}/${stageKeys[idx] || "learn"}`}
+                          className={
+                            "lib-stage lib-stage-link " +
+                            (idx === 0 || linked.length ? "ready" : "")
+                          }
+                          title={`Open ${st.name}: ${st.description}`}
+                        >
+                          {idx + 1}. {st.name.split(" ")[0]}
+                        </a>
+                      );
+                    })}
                   </div>
                   {renderTagBlock(
                     mod.id,
                     `${w?.language || mod.world} ${mod.title}`,
                     mod.tutorial,
-                    linked.map((m) => (
+                    <>
                       <a
-                        key={m.id}
                         className="lib-btn lib-btn-play"
-                        href={"#mission/" + m.id}
-                        title={`Play mission: ${m.title}`}
+                        href={"#module/" + mod.id}
                       >
-                        <Gamepad2 size={13} /> {m.title}
+                        Open module
                       </a>
-                    )),
+                      {linked.map((m) => (
+                        <a
+                          key={m.id}
+                          className="lib-btn lib-btn-play"
+                          href={"#mission/" + m.id}
+                          title={`Play mission: ${m.title}`}
+                        >
+                          <Gamepad2 size={13} /> {m.title}
+                        </a>
+                      ))}
+                    </>,
                   )}
                 </article>
               );

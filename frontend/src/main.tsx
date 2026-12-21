@@ -32,6 +32,8 @@ import { api, Catalog, fmt, go, level, Profile, Summary, World } from "./model";
 import { Account, Studio } from "./panels";
 import { PracticeArena } from "./practice";
 import { LearningLibrary } from "./library";
+import { LevelZero } from "./levelzero";
+import { ModuleView } from "./moduleview";
 import { Dialog } from "./dialog";
 import "./style.css";
 const MissionRoom = React.lazy(() =>
@@ -42,6 +44,7 @@ const navigation = [
   {
     title: "Explore",
     items: [
+      ["levelzero", "Level Zero", Compass],
       ["atlas", "World Atlas", Globe2],
       ["journal", "Mission Log", Flag],
       ["practice", "Practice Arena", Target],
@@ -122,7 +125,7 @@ function App() {
     document.documentElement.dataset.motion =
       me?.preferences.motion === false ? "off" : "on";
   }, [me]);
-  let [page, id] = route;
+  let [page, id, sub] = route;
   page = page || "atlas";
   const active = page === "world" || page === "mission" ? "atlas" : page;
   if (!catalog || !me)
@@ -299,6 +302,10 @@ function App() {
                 refresh={load}
                 profile={page === "profile"}
               />
+            ) : page === "levelzero" ? (
+              <LevelZero />
+            ) : page === "module" && id ? (
+              <ModuleView moduleId={id} initialStage={sub} cat={catalog} />
             ) : page === "studio" && me.admin ? (
               <Studio cat={catalog} reload={load} />
             ) : (

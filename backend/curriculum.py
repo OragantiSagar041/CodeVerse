@@ -563,6 +563,9 @@ seed_repairs(add, trail, bank, case, RECORDS, OTHER)
 from .mastery import seed as seed_mastery
 
 seed_mastery(add, trail, bank, case, RECORDS, OTHER)
+from .expansion import seed as seed_expansion
+
+seed_expansion(add, trail, bank, case, RECORDS, OTHER)
 
 
 def public_mission(m):

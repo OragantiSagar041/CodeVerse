@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
-from . import store as db
+from . import mongo, store as db
 from .curriculum import public_mission
 from .engine import initial
 
@@ -21,6 +21,10 @@ from .engine import initial
 @asynccontextmanager
 async def lifespan(app):
     db.initialize()
+    try:
+        mongo.sync_catalog()
+    except Exception:
+        pass
     worker = None
     if os.getenv("CODEVERSE_WORKER", "local") == "local":
         worker = subprocess.Popen(
@@ -250,6 +254,21 @@ def get_syllabus():
     }
 
 
+@api.get("/api/db/status")
+def db_status():
+    return mongo.status()
+
+
+@api.get("/api/syllabus/{mid}")
+def get_syllabus_module(mid: str):
+    from .lessons import get_module_with_lesson
+
+    item = get_module_with_lesson(mid)
+    if not item:
+        fail(404, "Module not found.")
+    return item
+
+
 @api.put("/api/tutorials/{mid}")
 def save_tutorial(mid: str, data: TutorialTag, u=Depends(user)):
     from .syllabus import SYLLABUS_IDS
@@ -267,6 +286,7 @@ def save_tutorial(mid: str, data: TutorialTag, u=Depends(user)):
             {"user_id": u["id"], "mission": mid},
             {"url": url, "label": label, "updated": time.time()},
         )
+    mongo.save_tutorial(u["id"], mid, url, label)
     return {"mission": mid, "url": url, "label": label}
 
 
@@ -278,6 +298,7 @@ def delete_tutorial(mid: str, u=Depends(user)):
                 db.tutorials.c.user_id == u["id"], db.tutorials.c.mission == mid
             )
         )
+    mongo.delete_tutorial(u["id"], mid)
     return {"ok": True}
 
 
@@ -314,6 +335,7 @@ def guest(req: Request, res: Response):
     )
     with db.engine.begin() as c:
         c.execute(insert(db.users).values(**item))
+    mongo.save_user(item)
     session(res, uid)
     return info(item)
 
@@ -565,6 +587,7 @@ def save(mid: str, data: Source, u=Depends(user)):
             {"user_id": u["id"], "mission": mid},
             {"code": data.code, "updated": time.time()},
         )
+    mongo.save_draft(u["id"], mid, data.code)
     return {"ok": True}
 
 
