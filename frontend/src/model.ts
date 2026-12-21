@@ -82,6 +82,10 @@ export type Pref = {
   sound: boolean;
   motion: boolean;
   world: string;
+  email?: string;
+  reminders_enabled?: boolean;
+  reminder_time?: string;
+  last_reminder_date?: string;
 };
 export type Profile = {
   id: string;

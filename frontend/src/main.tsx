@@ -388,6 +388,30 @@ function Atlas({ cat, me }: { cat: Catalog; me: Profile }) {
         </h1>
         <p>Choose a world. Write real code. Shape what happens next.</p>
       </div>
+      {!me.preferences.email && (
+        <div className="panel" style={{ marginBottom: 14 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <div>
+              <b>Get daily mission reminders via Brevo</b>
+              <div style={{ fontSize: 13, opacity: 0.8 }}>
+                Add your email in your profile so we remind you whenever a
+                mission is incomplete.
+              </div>
+            </div>
+            <a className="primary lz-start-btn" href="#profile">
+              Add email in Profile <ArrowRight size={15} />
+            </a>
+          </div>
+        </div>
+      )}
       <section
         className="hero"
         style={

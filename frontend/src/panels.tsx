@@ -19,7 +19,13 @@ export function Account({
     [password, setPass] = useState(""),
     [recovery, setRecovery] = useState(""),
     [newKey, setNewKey] = useState(""),
-    [msg, setMsg] = useState("");
+    [msg, setMsg] = useState(""),
+    [mailMsg, setMailMsg] = useState(""),
+    [mailPreview, setMailPreview] = useState<{
+      to: string;
+      subject: string;
+      text: string;
+    } | null>(null);
   const completed = cat.worlds.filter((w) => {
     const ms = cat.missions.filter((m) => m.world === w.id);
     return (
@@ -29,11 +35,36 @@ export function Account({
   async function save(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api("/preferences", "PUT", { ...pref, nickname });
+      await api("/preferences", "PUT", {
+        nickname,
+        theme: pref.theme,
+        motion: pref.motion,
+        sound: pref.sound,
+        world: pref.world,
+        email: pref.email || "",
+        reminders_enabled: pref.reminders_enabled ?? true,
+        reminder_time: pref.reminder_time || "09:00",
+      });
       await refresh();
-      setMsg("Explorer preferences saved.");
+      setMsg("Explorer profile and email reminder settings saved.");
     } catch (e) {
       setMsg((e as Error).message);
+    }
+  }
+  async function sendTestMail() {
+    setMailMsg("Sending reminder preview…");
+    setMailPreview(null);
+    try {
+      const r = await api<{
+        sent: boolean;
+        configured: boolean;
+        message: string;
+        preview?: { to: string; subject: string; text: string };
+      }>("/reminders/test", "POST");
+      setMailMsg(r.message);
+      if (r.preview) setMailPreview(r.preview);
+    } catch (e) {
+      setMailMsg((e as Error).message);
     }
   }
   async function auth(e: React.FormEvent) {
@@ -84,6 +115,35 @@ export function Account({
               />
             </label>
             <label>
+              Email for daily mission reminders
+              <input
+                type="email"
+                placeholder="you@example.com"
+                value={pref.email || ""}
+                onChange={(e) => setPref({ ...pref, email: e.target.value })}
+              />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={pref.reminders_enabled ?? true}
+                onChange={(e) =>
+                  setPref({ ...pref, reminders_enabled: e.target.checked })
+                }
+              />
+              Send daily Brevo email when missions are incomplete
+            </label>
+            <label>
+              Daily reminder time (24h)
+              <input
+                type="time"
+                value={pref.reminder_time || "09:00"}
+                onChange={(e) =>
+                  setPref({ ...pref, reminder_time: e.target.value })
+                }
+              />
+            </label>
+            <label>
               Featured expedition
               <select
                 value={pref.world}
@@ -124,10 +184,29 @@ export function Account({
               />
               Animate mission replays
             </label>
-            <button className="primary">
-              <Save size={16} />
-              Save preferences
-            </button>
+            <div className="lib-actions" style={{ marginTop: 6 }}>
+              <button className="primary">
+                <Save size={16} />
+                Save profile &amp; preferences
+              </button>
+              <button
+                type="button"
+                className="lib-btn"
+                onClick={() => void sendTestMail()}
+              >
+                Send test reminder email
+              </button>
+            </div>
+            {mailMsg && (
+              <p className="lib-ok" role="status" style={{ marginTop: 8 }}>
+                {mailMsg}
+              </p>
+            )}
+            {mailPreview && (
+              <pre className="lib-example" style={{ marginTop: 8 }}>
+                {`To: ${mailPreview.to}\nSubject: ${mailPreview.subject}\n\n${mailPreview.text}`}
+              </pre>
+            )}
           </form>
         </section>
         <section className="panel">

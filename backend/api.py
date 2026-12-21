@@ -13,18 +13,94 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
-from . import mongo, store as db
+from . import mailer, mongo, store as db
 from .curriculum import public_mission
 from .engine import initial
 
 
+def _build_and_send_reminder(u, c):
+    prefs = u.get("preferences") or {}
+    email = (prefs.get("email") or "").strip()
+    if not email:
+        return {"sent": False, "reason": "No email saved in profile."}
+    all_missions = c.scalars(
+        select(db.missions.c.data)
+        .where(db.missions.c.published == True)
+        .order_by(db.missions.c.world, db.missions.c.number)
+    ).all()
+    done_ids = set(
+        c.scalars(
+            select(db.awards.c.mission).where(db.awards.c.user_id == u["id"])
+        ).all()
+    )
+    preferred_world = prefs.get("world", "python")
+    world_ms = [m for m in all_missions if m["world"] == preferred_world]
+    next_m = next((m for m in world_ms if m["id"] not in done_ids), None) or next(
+        (m for m in all_missions if m["id"] not in done_ids), None
+    )
+    subject, html_body, plain_body = mailer.build_reminder_email(
+        u.get("nickname") or "Explorer",
+        len(done_ids),
+        len(all_missions),
+        next_m,
+    )
+    return mailer.send_email(email, u.get("nickname") or "Explorer", subject, html_body, plain_body)
+
+
+def _dispatch_due_reminders(force=False):
+    from datetime import datetime
+
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    hhmm = now.strftime("%H:%M")
+    results = []
+    with db.engine.begin() as c:
+        all_users = c.execute(select(db.users)).mappings().all()
+        for u in all_users:
+            prefs = dict(u["preferences"] or {})
+            email = (prefs.get("email") or "").strip()
+            if not email or not prefs.get("reminders_enabled", True):
+                continue
+            if not force:
+                if prefs.get("last_reminder_date") == today:
+                    continue
+                if prefs.get("reminder_time", "09:00") > hhmm:
+                    continue
+            res = _build_and_send_reminder(dict(u), c)
+            results.append({"user": u["id"], "email": email, **res})
+            if res.get("sent"):
+                prefs["last_reminder_date"] = today
+                c.execute(
+                    update(db.users)
+                    .filter_by(id=u["id"])
+                    .values(preferences=prefs)
+                )
+                mongo.mark_reminder_sent(u["id"], today)
+    return results
+
+
 @asynccontextmanager
 async def lifespan(app):
+    import threading
+
     db.initialize()
     try:
         mongo.sync_catalog()
     except Exception:
         pass
+    stop_event = threading.Event()
+
+    def scheduler_loop():
+        while not stop_event.wait(60):
+            if not mailer.is_configured():
+                continue
+            try:
+                _dispatch_due_reminders(force=False)
+            except Exception:
+                pass
+
+    sched_thread = threading.Thread(target=scheduler_loop, daemon=True)
+    sched_thread.start()
     worker = None
     if os.getenv("CODEVERSE_WORKER", "local") == "local":
         worker = subprocess.Popen(
@@ -36,6 +112,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        stop_event.set()
         if worker:
             worker.stdin.close()
             try:
@@ -197,6 +274,9 @@ class Preferences(BaseModel):
     motion: bool = True
     sound: bool = False
     world: str = Field(pattern="^(python|c|cpp|java|javascript|sql)$")
+    email: str = Field(default="", max_length=160)
+    reminders_enabled: bool = True
+    reminder_time: str = Field(default="09:00", pattern=r"^\d{2}:\d{2}$")
 
 
 class Source(BaseModel):
@@ -430,16 +510,45 @@ def remove(res: Response, u=Depends(user)):
 
 @api.put("/api/preferences")
 def preferences(data: Preferences, u=Depends(user)):
+    email = data.email.strip().lower()
+    if email and ("@" not in email or "." not in email.split("@")[-1]):
+        fail(400, "Enter a valid email address for daily mission reminders.")
+    nick = data.nickname.strip() or "Explorer"
+    prev = dict(u["preferences"] or {})
+    prefs = {
+        **prev,
+        **data.model_dump(exclude={"nickname"}),
+        "email": email,
+    }
     with db.engine.begin() as c:
         c.execute(
             update(db.users)
             .filter_by(id=u["id"])
             .values(
-                nickname=data.nickname.strip() or "Explorer",
-                preferences=data.model_dump(exclude={"nickname"}),
+                nickname=nick,
+                preferences=prefs,
             )
         )
-    return {"ok": True}
+    mongo.save_user_preferences(u["id"], nick, prefs)
+    return {"ok": True, "preferences": prefs}
+
+
+@api.get("/api/reminders/status")
+def reminder_status():
+    return mailer.config_status()
+
+
+@api.post("/api/reminders/test")
+def reminder_test(u=Depends(user)):
+    with db.engine.connect() as c:
+        res = _build_and_send_reminder(dict(u), c)
+    return res
+
+
+@api.post("/api/reminders/dispatch-daily")
+def reminder_dispatch_daily(u=Depends(admin)):
+    results = _dispatch_due_reminders(force=True)
+    return {"sent_count": sum(1 for r in results if r.get("sent")), "results": results}
 
 
 def mission(c, mid):

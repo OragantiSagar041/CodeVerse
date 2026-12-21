@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: codeverse
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: CODEVERSE_HTTPS
+        value: "1"
+      - key: CODEVERSE_WORKER
+        value: local
+      - key: MONGODB_URL
+        sync: false
+      - key: MONGODB_DB
+        value: codeverse
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: BREVO_SENDER_NAME
+        value: CodeVerse
+      - key: APP_URL
+        sync: false

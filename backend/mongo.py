@@ -167,6 +167,43 @@ def save_user(user_doc):
         pass
 
 
+def save_user_preferences(user_id, nickname, preferences):
+    db = get_db()
+    if db is None:
+        return
+    try:
+        db.users.update_one(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "id": user_id,
+                    "nickname": nickname,
+                    "preferences": preferences,
+                    "email": preferences.get("email", ""),
+                    "reminders_enabled": bool(preferences.get("reminders_enabled", True)),
+                    "reminder_time": preferences.get("reminder_time", "09:00"),
+                    "_updated": time.time(),
+                }
+            },
+            upsert=True,
+        )
+    except Exception:
+        pass
+
+
+def mark_reminder_sent(user_id, date_key):
+    db = get_db()
+    if db is None:
+        return
+    try:
+        db.users.update_one(
+            {"_id": user_id},
+            {"$set": {"last_reminder_date": date_key, "_updated": time.time()}},
+        )
+    except Exception:
+        pass
+
+
 def status():
     db = get_db()
     if db is None:
